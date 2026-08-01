@@ -1510,16 +1510,30 @@ run_status_json() {
     oc_status=$(openclaw models status --json 2>/dev/null)
     oc_models=$(openclaw models list --all --json 2>/dev/null)
 
-    OC_STATUS="$oc_status" OC_MODELS="$oc_models" OC_VER="$oc_ver" python3 << 'PYEOF'
+    # 载荷经临时文件传，只把路径放进环境变量:模型列表体积会撞上 execve() 上限
+    # (见 issue #1),而这里是 heredoc、stdin 已被占用，管道走不通。
+    local oc_status_f oc_models_f
+    oc_status_f=$(mktemp); _TMPFILES+=("$oc_status_f"); printf '%s' "$oc_status" > "$oc_status_f"
+    oc_models_f=$(mktemp); _TMPFILES+=("$oc_models_f"); printf '%s' "$oc_models" > "$oc_models_f"
+
+    OC_STATUS_FILE="$oc_status_f" OC_MODELS_FILE="$oc_models_f" OC_VER="$oc_ver" python3 << 'PYEOF'
 import json, os
+
+def _payload(var):
+    """读环境变量指向的载荷文件;缺失/不可读时退回空对象。"""
+    try:
+        with open(os.environ.get(var, ""), encoding="utf-8") as fh:
+            return fh.read() or "{}"
+    except OSError:
+        return "{}"
 
 oc_ver = os.environ.get("OC_VER", "")
 try:
-    status = json.loads(os.environ.get("OC_STATUS", "{}"))
+    status = json.loads(_payload("OC_STATUS_FILE"))
 except:
     status = {}
 try:
-    models_data = json.loads(os.environ.get("OC_MODELS", "{}"))
+    models_data = json.loads(_payload("OC_MODELS_FILE"))
 except:
     models_data = {}
 
@@ -1576,8 +1590,16 @@ run_view_config() {
     cat > "$_VIEW_SCRIPT" << 'PYEOF'
 import json, sys, os
 
-status_raw = os.environ.get("OC_STATUS", "{}")
-models_raw = os.environ.get("OC_MODELS", "{}")
+def _payload(var):
+    """读环境变量指向的载荷文件;缺失/不可读时退回空对象。见 issue #1。"""
+    try:
+        with open(os.environ.get(var, ""), encoding="utf-8") as fh:
+            return fh.read() or "{}"
+    except OSError:
+        return "{}"
+
+status_raw = _payload("OC_STATUS_FILE")
+models_raw = _payload("OC_MODELS_FILE")
 
 try:
     status = json.loads(status_raw)
@@ -1656,8 +1678,11 @@ if auth_providers:
 
 PYEOF
 
-    OC_STATUS="$OC_STATUS" OC_MODELS="$OC_MODELS" python3 "$_VIEW_SCRIPT" 2>/dev/null
-    rm -f "$_VIEW_SCRIPT"
+    # 同上:载荷经文件传,环境变量只放路径。
+    _VIEW_STATUS_F=$(mktemp); _TMPFILES+=("$_VIEW_STATUS_F"); printf '%s' "$OC_STATUS" > "$_VIEW_STATUS_F"
+    _VIEW_MODELS_F=$(mktemp); _TMPFILES+=("$_VIEW_MODELS_F"); printf '%s' "$OC_MODELS" > "$_VIEW_MODELS_F"
+    OC_STATUS_FILE="$_VIEW_STATUS_F" OC_MODELS_FILE="$_VIEW_MODELS_F" python3 "$_VIEW_SCRIPT" 2>/dev/null
+    rm -f "$_VIEW_SCRIPT" "$_VIEW_STATUS_F" "$_VIEW_MODELS_F"
     echo ""
 }
 
@@ -2714,10 +2739,12 @@ echo -n "  获取模型列表... "
 
 _PY_SCRIPT=$(mktemp); _TMPFILES+=("$_PY_SCRIPT")
 cat > "$_PY_SCRIPT" << 'PYEOF'
-import json, sys, os
+import json, sys
 
+# 响应体走 stdin。曾经用环境变量传，模型一多就撞上 execve() 的上限
+# (Linux MAX_ARG_STRLEN=128KB / macOS kern.argmax≈1MB) 报 E2BIG。见 issue #1。
 try:
-    data = json.loads(os.environ["API_BODY"])
+    data = json.loads(sys.stdin.read())
 except:
     print("PARSE_ERROR")
     sys.exit(1)
@@ -2774,7 +2801,7 @@ for mid in chat_models:
 for mid in non_chat:
     print(f"NONCHAT:{mid}")
 PYEOF
-MODEL_INFO=$(API_BODY="$BODY" python3 "$_PY_SCRIPT")
+MODEL_INFO=$(printf '%s' "$BODY" | python3 "$_PY_SCRIPT")
 rm -f "$_PY_SCRIPT"
 
 if echo "$MODEL_INFO" | grep -q "PARSE_ERROR"; then
