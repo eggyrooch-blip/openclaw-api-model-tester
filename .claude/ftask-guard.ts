@@ -9,18 +9,18 @@ const DANGER = [
   /\bgit\b[^&|;]*--force\b/,
   /\bgit\b[^&|;]*\bcheckout\s+--\s/,
 ];
+const IS_FTASK_SEGMENT = /^\s*(?:ftask(?:\s|$)|bun\s+(?:"[^"]*ftask\.ts"|'[^']*ftask\.ts'|\S*ftask\.ts)(?:\s|$))/;
 try {
   const raw = await Bun.stdin.text();
   const ev = JSON.parse(raw) as { tool_name?: string; tool_input?: { command?: string } };
   const cmd = ev.tool_input?.command ?? "";
   if (ev.tool_name !== "Bash" || cmd.length === 0) process.exit(0);
-  // Allow anything routed through ftask itself.
-  if (/ftask(\.ts)?\b/.test(cmd)) process.exit(0);
-  for (const seg of cmd.split(/&&|\|\||;/)) {
+  for (const seg of cmd.split(/&&|\|\||[;|&\n]/)) {
+    if (IS_FTASK_SEGMENT.test(seg)) continue;
     if (DANGER.some((re) => re.test(seg))) {
       console.log(JSON.stringify({ hookSpecificOutput: {
         hookEventName: "PreToolUse", permissionDecision: "deny",
-        permissionDecisionReason: "sunke's agent-OS: never run git directly. Use `bun ~/.claude/PAI/TOOLS/ftask.ts` (new/ship/drop/state). Raw git push/merge/rebase/reset --hard/force is blocked.",
+        permissionDecisionReason: "sunke's agent-OS: never run git directly. Use `bun ~/.claude/LIFEOS/TOOLS/.ftask-runtime/current/ftask.ts` (new/ship/drop/state). Raw git push/merge/rebase/reset --hard/force is blocked.",
       } }));
       process.exit(0);
     }
